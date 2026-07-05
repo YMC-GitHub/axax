@@ -1,0 +1,74 @@
+#==============================================
+# 官方 Golang 1.26.1 镜像（固定版本）
+#==============================================
+FROM golang:1.26.1 AS builder
+
+# 国内加速环境
+ENV GO111MODULE=on
+ENV GOPROXY=https://goproxy.cn,direct
+ENV GOSUMDB=off
+ENV CGO_ENABLED=1
+
+# 阿里云 Debian 源
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources && \
+    sed -i 's|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources
+
+# 安装交叉编译器 + upx
+RUN apt update && apt install -y --no-install-recommends \
+    gcc-mingw-w64-x86-64 upx && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+# COPY . .
+COPY ./cmd/axax ./cmd/axax
+# COPY ./ipkg/axax ./ipkg/axax
+
+# 初始化依赖
+# RUN go mod init github.com/ymc-github/dev || go mod tidy
+RUN go mod init github.com/ymc-github/axax || go mod tidy
+RUN go mod tidy
+
+#--------------------------
+# 构建 Linux amd64
+#--------------------------
+RUN GOOS=linux GOARCH=amd64 \
+    go build -ldflags="-w -s" -o axax ./cmd/axax
+RUN upx -9 axax 2>/dev/null || true
+
+#--------------------------
+# 构建 Windows amd64
+#--------------------------
+RUN CC=x86_64-w64-mingw32-gcc \
+    GOOS=windows GOARCH=amd64 \
+    go build -ldflags="-w -s" -o axax.exe ./cmd/axax
+RUN upx -9 axax.exe 2>/dev/null || true
+
+#==============================================
+# 导出双平台二进制
+#==============================================
+FROM scratch AS export
+COPY --from=builder /app/axax       ./axax
+COPY --from=builder /app/axax.exe   ./axax.exe
+
+FROM debian:bookworm-slim AS runtime
+
+# 阿里云源
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources && \
+    sed -i 's|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources
+
+# 安装 PDF 转换依赖
+RUN apt update && apt install -y --no-install-recommends \
+    poppler-utils \
+    fonts-wqy-zenhei \
+    fontconfig && \
+    apt clean && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+# COPY axax .
+COPY --from=builder /app/axax  /usr/bin/axax
+RUN chmod +x /usr/bin/axax
+VOLUME ["/data"]
+
+# ENTRYPOINT ["axax"]
+CMD ["axax"]
